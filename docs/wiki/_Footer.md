@@ -1,0 +1,1 @@
+Found a bug? [Open an issue](https://github.com/rofessori/discordmusic/issues). Security problems: please follow the [security policy](https://github.com/rofessori/discordmusic/blob/main/SECURITY.md) instead of opening a public issue.

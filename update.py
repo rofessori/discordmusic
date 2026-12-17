@@ -113,6 +113,10 @@ def write_env(env: dict):
 
     with open(ENV_FILE, "w") as f:
         f.writelines(out)
+    try:
+        os.chmod(ENV_FILE, 0o600)
+    except OSError:
+        pass
 
 
 def env_flag_true(value: str) -> bool:

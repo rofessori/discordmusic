@@ -38,6 +38,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 
 logger = logging.getLogger(__name__)
 
@@ -66,12 +67,33 @@ _CF_URL_RE         = re.compile(r'https://\S+\.trycloudflare\.com')
 cloudflared_tunnel_url: str | None = None
 
 
+# asyncio only keeps weak references to tasks; hold strong ones here so
+# long-running background work is not garbage-collected mid-flight.
+_background_tasks: set = set()
+
+
+def _spawn_background(coro) -> "asyncio.Task":
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+def _is_trycloudflare_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and host.endswith(".trycloudflare.com")
+
+
 def _load_persisted_tunnel_url() -> str | None:
     try:
         with open(_TUNNEL_URL_FILE) as f:
             data = json.load(f)
         url = data.get("url", "")
-        if url and "trycloudflare.com" in url:
+        if isinstance(url, str) and _is_trycloudflare_url(url):
             return url
     except (FileNotFoundError, json.JSONDecodeError, KeyError):
         pass
@@ -173,6 +195,10 @@ def _write_env_value(env_path: str, key: str, value: str) -> None:
 
         with open(env_path, "w") as f:
             f.writelines(lines)
+        try:
+            os.chmod(env_path, 0o600)
+        except OSError:
+            pass
         logger.debug(f"[webui] Wrote {key} to {env_path}")
     except Exception as exc:
         logger.warning(f"[webui] Could not write {key} to .env: {exc}")
@@ -564,8 +590,8 @@ async def _run_cloudflared(port: int) -> None:
                     logger.info(f"[webui] Cloudflare tunnel URL: {new_url}")
                     url_captured = True
 
-    asyncio.create_task(_drain(proc.stdout))
-    asyncio.create_task(_drain(proc.stderr))
+    _spawn_background(_drain(proc.stdout))
+    _spawn_background(_drain(proc.stderr))
 
 # ---------------------------------------------------------------------------
 # Start
@@ -651,14 +677,14 @@ async def start(*, playlists_dir: str, bot_state: "BotState", sessions,
         except Exception as exc:
             logger.error(f"[webui] Server stopped unexpectedly: {exc}", exc_info=True)
 
-    asyncio.create_task(_serve())
+    _spawn_background(_serve())
 
     # 4. Start cloudflared tunnel unless explicitly disabled.
     # WEBUI_PUBLIC_URL is honoured for permanent static domains but does NOT
     # suppress cloudflared — quick-tunnel URLs are ephemeral and go stale on
     # restart.  Set WEBUI_CLOUDFLARED_AUTO=false to opt out entirely.
     if WEBUI_CLOUDFLARED_AUTO:
-        asyncio.create_task(_run_cloudflared(port))
+        _spawn_background(_run_cloudflared(port))
     elif not WEBUI_PUBLIC_URL:
         logger.info(
             "[webui] WEBUI_CLOUDFLARED_AUTO=false and WEBUI_PUBLIC_URL not set. "
