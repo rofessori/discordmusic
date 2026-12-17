@@ -7029,7 +7029,10 @@ async def on_ready():
         logger.info(f"Synced {len(synced)} command(s)")
     except Exception as e:
         logger.error(f"Sync error: {e}")
-    if _webui_module is not None:
+    # on_ready fires again after every gateway reconnect; only start the
+    # web UI (server, tunnel, sweeper) once per process.
+    if _webui_module is not None and not getattr(client, "webui_started", False):
+        client.webui_started = True
         bot_state = _webui_module.BotState(client_ref=client, queue_ref=queue)
         await _webui_module.start(
             playlists_dir=PLAYLISTS_DIR,
@@ -7046,7 +7049,7 @@ async def on_ready():
                     if n > 0:
                         logger.debug(f"Web UI: swept {n} expired session(s)")
 
-        asyncio.create_task(_webui_session_sweeper())
+        client.webui_sweeper_task = asyncio.create_task(_webui_session_sweeper())
 
     if _tv_module is not None and TV_WEBHOOK_SECRET and getattr(client, "tv_webhook_runner", None) is None:
         async def _on_tv_webhook_url(url: str):
