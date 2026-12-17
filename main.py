@@ -1042,7 +1042,7 @@ def run_startup_diagnostics() -> StartupReport:
     if importlib.util.find_spec("yt_dlp_ejs") is None:
         try:
             import subprocess as _sp
-            _sp.run([sys.executable, "-m", "pip", "install", "--quiet", "yt-dlp-ejs==0.8.0"], check=True)
+            _sp.run([sys.executable, "-m", "pip", "install", "--quiet", "yt-dlp-ejs==0.9.0"], check=True)
             importlib.invalidate_caches()
         except Exception:
             pass
