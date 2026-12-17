@@ -1,3 +1,13 @@
+## 2026-12-17
+- Fixed the TV webhook server listening on all interfaces (#36). It now binds to `127.0.0.1` by default; set `TV_WEBHOOK_BIND` to opt in to another address. The secret is sent as `Authorization: Bearer <secret>` (the JSON-body `secret` field still works but is deprecated) and compared in constant time. While bound to loopback, requests with a non-loopback `Host` header are rejected to block DNS rebinding, request bodies are capped at 8 KB, and a busy port is logged instead of crashing startup.
+- Fixed the web UI, cloudflared tunnel, session sweeper and TV webhook being started again on every gateway reconnect. They now start once per process, and background tasks are kept referenced so they cannot be garbage-collected while running.
+- Tightened the persisted cloudflared tunnel URL check to parse the URL and require an `https` `*.trycloudflare.com` host instead of a substring match.
+- `.env` is now written with mode `0600` by `update.py` and by the web UI's secret-key auto-generation, matching the setup wizard.
+- Brought `modules/update.py` back in line with `update.py`, restoring secret redaction in its output and the refusal to write sensitive keys back to `.env`.
+- Bumped `yt-dlp` to 2026.12.12 and `yt-dlp-ejs` to 0.9.0 for the 2026 yt-dlp security advisories; the startup auto-install fallback uses the same `yt-dlp-ejs` version.
+- Removed duplicated help-page helpers, unused imports and stale planning notes. No behaviour change.
+- Documentation: rewrote `README.md` and added `docs/INSTALL.md`, `docs/CONFIGURATION.md`, `docs/SECURITY-HARDENING.md` and `docs/TROUBLESHOOTING.md`. Updated `docs/COMMANDS.md` and `docs/FEATURES.md` for the current web UI, Spotify import (no API keys needed), admin settings and TV webhook behaviour.
+
 ## 2026-05-07
 - Fixed false "bot is not in a voice channel" / "not currently in a voice channel" decisions caused by stale `client.current_voice_channel` state after admin voice placement, Discord voice moves, or reconnect-like state drift. Voice-sensitive commands now reconcile the tracked client with `guild.voice_client` before checking channel membership, votes, pause/resume, volume, playback recovery, and queued playback.
 - Fixed a related stale now-playing edge case where old playback control reactions and `current_track_info` could survive after stop, queue end, auto-leave, or an unexpected voice disconnect. Finished playback now clears the tracked current song and removes now-playing controls from the old message.
