@@ -38,6 +38,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 
 logger = logging.getLogger(__name__)
 
@@ -66,12 +67,21 @@ _CF_URL_RE         = re.compile(r'https://\S+\.trycloudflare\.com')
 cloudflared_tunnel_url: str | None = None
 
 
+def _is_trycloudflare_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and host.endswith(".trycloudflare.com")
+
+
 def _load_persisted_tunnel_url() -> str | None:
     try:
         with open(_TUNNEL_URL_FILE) as f:
             data = json.load(f)
         url = data.get("url", "")
-        if url and "trycloudflare.com" in url:
+        if isinstance(url, str) and _is_trycloudflare_url(url):
             return url
     except (FileNotFoundError, json.JSONDecodeError, KeyError):
         pass
@@ -173,6 +183,10 @@ def _write_env_value(env_path: str, key: str, value: str) -> None:
 
         with open(env_path, "w") as f:
             f.writelines(lines)
+        try:
+            os.chmod(env_path, 0o600)
+        except OSError:
+            pass
         logger.debug(f"[webui] Wrote {key} to {env_path}")
     except Exception as exc:
         logger.warning(f"[webui] Could not write {key} to .env: {exc}")
