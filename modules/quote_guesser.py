@@ -22,7 +22,6 @@ import json
 import logging
 import os
 import random
-import re
 import secrets
 import tempfile
 import time

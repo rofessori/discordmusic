@@ -19,7 +19,6 @@ URL refresh:
 """
 import asyncio
 import shlex
-from typing import Optional
 
 # Exact headers from the working curl command. Each line ends with \r\n; the block also
 # ends with \r\n so FFmpeg does not warn "No trailing CRLF found in HTTP header."

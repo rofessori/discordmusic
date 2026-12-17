@@ -1261,7 +1261,7 @@ class SetupAssistant:
         if current_secret:
             self.ok("TV_WEBHOOK_SECRET is already set.")
             if self.ask_yes_no("Change it?", default=False):
-                new_secret = self.ask_text(
+                self.ask_text(
                     "_tv_secret_tmp",
                     "New webhook secret (type skip to disable)",
                     allow_blank=True,
@@ -1286,7 +1286,7 @@ class SetupAssistant:
 
         current_wport = env.get("TV_WEBHOOK_PORT", "8766")
         if current_secret:
-            new_wport = self.ask_text(
+            self.ask_text(
                 "_tv_wport_tmp",
                 "TV_WEBHOOK_PORT",
                 default=current_wport,
@@ -1309,7 +1309,7 @@ class SetupAssistant:
         current_restarts = env.get("TV_MAX_RESTARTS", "3")
         current_window   = env.get("TV_RESTART_WINDOW_SECONDS", "60")
 
-        new_restarts = self.ask_text(
+        self.ask_text(
             "_tv_restarts_tmp",
             f"TV_MAX_RESTARTS",
             default=current_restarts,
@@ -1318,7 +1318,7 @@ class SetupAssistant:
         )
         updates["TV_MAX_RESTARTS"] = self.values.pop("_tv_restarts_tmp", current_restarts)
 
-        new_window = self.ask_text(
+        self.ask_text(
             "_tv_window_tmp",
             f"TV_RESTART_WINDOW_SECONDS",
             default=current_window,
