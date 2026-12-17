@@ -131,9 +131,11 @@ playlist list/edit views use `◀️` and `▶️` reactions for pages. only the
 
 - media input is youtube-only for URLs; plain search text is still supported.
 - local, private-network, and non-youtube URLs are rejected before `yt-dlp` runs.
-- admin privileges come from `ADMIN_ROLE_NAME` or numeric `ADMIN_USER_ID`; username-based admin overrides are ignored.
+- admin privileges come from numeric `ADMIN_USER_ID` or `ADMIN_ROLE_ID`. the role-name check (`ADMIN_ROLE_NAME`) only applies when `ALLOW_ADMIN_ROLE_NAME=true` and logs a startup warning; username-based admin overrides are ignored.
+- the optional web ui and tv webhook listen on `127.0.0.1` by default. see [SECURITY-HARDENING.md](SECURITY-HARDENING.md) for the operator guide.
 - `/purgequeue` and `/purgecache` are admin-only and all downloaded-file deletion goes through path validation.
-- dependency minimums include `aiohttp>=3.13.4,<4.0` for 2026 DoS fixes and `python-dotenv>=1.2.2,<2.0` for the `.env` symlink rewrite fix.
+- dependency minimums include `aiohttp>=3.13.4,<4.0` for 2026 DoS fixes and `python-dotenv>=1.2.2,<2.0` for the `.env` symlink rewrite fix. `yt-dlp` is pinned to a release that includes the 2026 security fixes.
+- files that hold secrets (`.env`, `.env.backup`, `setup.tmp`) are written with mode `0600`.
 
 ## status and session audit
 
@@ -154,11 +156,11 @@ restores are time-limited to avoid bringing back stale queues long after the lis
 
 ## spotify import
 
-activate by setting `SPOTIFY_ENABLED=true` in `.env` and installing the optional dependencies (`spotipy`, `ytmusicapi`, `rapidfuzz`; uncomment the lines in `requirements.txt`). you also need a spotify developer app for the client credentials flow: `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` in `.env`. users in `noplaylistcreate` cannot use import commands.
+enabled by default (`SPOTIFY_ENABLED=true`). no spotify developer account is needed: the bot reads public playlists from the `open.spotify.com` page. the python packages it uses (`ytmusicapi`, `rapidfuzz`, and `spotipy` for the optional api fallback) are listed in `requirements.txt` and are installed automatically at startup if missing. if `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` are set, the official spotify web api is used as a fallback when page scraping fails. users in `noplaylistcreate` cannot use import commands.
 
-`/spotify import <url>` takes a spotify playlist url, uri (`spotify:playlist:...`), or bare id. it reads the spotify playlist through the web api, then searches youtube music for each track. each match gets a confidence score from four components: title similarity (40%), artist similarity (30%), duration match (20%), and youtube result type — official audio, music video, or user upload (10%). scores are computed with fuzzy string matching after normalizing text to remove accents, featured-artist annotations, official/lyrics suffixes, and extra whitespace.
+`/spotify import <url>` takes a spotify playlist url, uri (`spotify:playlist:...`), or bare id. it reads the playlist, then searches youtube music for each track (up to 5 candidates). each candidate gets a confidence score from four components: title similarity (40%), artist similarity (30%), duration match (20%), and youtube result type — official audio, music video, or user upload (10%). scores are computed with fuzzy string matching after normalizing text to remove accents, featured-artist annotations, official/lyrics suffixes, and extra whitespace.
 
-tracks above 0.82 confidence are accepted automatically. tracks between 0.50 and 0.82 go to manual review. tracks below 0.30 are dropped. if `auto:true` is passed, only the auto-threshold applies and no review message is posted.
+candidates below 0.30 are discarded. a track whose best candidate scores 0.82 or more is accepted automatically. anything between 0.30 and 0.82 goes to manual review, marked 🟡 from 0.50 and 🔴 below that. tracks with no usable candidate are reported as unmatched. if `auto:true` is passed, only auto-accepted tracks are imported and no review message is posted.
 
 after processing, the bot posts a summary message showing how many tracks auto-accepted, how many need review, and how many were dropped. reactions on that message drive the import:
 
@@ -173,59 +175,74 @@ during per-track review:
 - `🔄` — try the next youtube result for this track.
 - `⏭️` — skip all remaining uncertain tracks and finish.
 
-only the user who ran `/spotify import` can interact with the review. the session expires after 10 minutes. the resulting playlist is saved like any other bot playlist and can be edited with `/playlist edit`.
+only the user who ran `/spotify import` can interact with the review. the session expires after 10 minutes. the resulting playlist is saved like any other bot playlist and can be edited with `/playlist edit`. `/spotify status` shows the progress of your current import.
+
+the web ui has a spotify search panel that runs the same matching and lets you add results to a playlist.
 
 ## web ui
 
-activate by setting `WEBUI_ENABLED=true`, `WEBUI_SECRET_KEY=<strong-random-key>`, and `WEBUI_PUBLIC_URL=<your-url>` in `.env`, then install the optional dependencies (`uvicorn`, `fastapi`; uncomment the lines in `requirements.txt`). the server starts inside the bot's asyncio event loop — no separate process needed.
+enabled by default (`WEBUI_ENABLED=true`). the server is a fastapi app run by uvicorn inside the bot's asyncio event loop — no separate process. setup is automatic on first start:
 
-**per-user sessions:** each user runs `/webui` in Discord and receives an ephemeral link (visible only to them). the link contains a one-time session token issued by the bot. the first HTTP request from the browser binds the session to that IP address. any subsequent request from a different IP is rejected. sessions expire automatically after 2 minutes of inactivity — the browser tab's now-playing poll (every 10s) keeps the session alive as long as the tab is open. when a session expires, the browser shows a clear message telling the user to use `/webui` to get a new link.
+- missing `fastapi`/`uvicorn` packages are installed with pip.
+- `WEBUI_SECRET_KEY` is generated and written to `.env` (mode `0600`) if it is not set.
+- the server binds to `WEBUI_BIND_HOST:WEBUI_PORT` (default `127.0.0.1:8765`). if the port is held by an older copy of this bot, that process is stopped; if it is held by something else, the next free port (up to +5) is used.
+- unless `WEBUI_CLOUDFLARED_AUTO=false`, a cloudflare quick tunnel is started so links work from anywhere. `cloudflared` comes from `PATH`, then `bin/cloudflared`, otherwise it is downloaded into `bin/`. the tunnel url is saved to `cloudflare_tunnel_url.json` so `/webui` has a url right after a restart while the new tunnel starts.
 
-**playlist scoping:** each session is limited to what that Discord user can access. a user sees their own playlists, playlists where they are a manager, and public playlists. they can only edit playlists they own or manage. locked playlists can only be edited by the owner. admin sessions see and can edit everything.
+**per-user sessions:** each user runs `/webui` in Discord and receives an ephemeral link (visible only to them) containing a random session token. the link must be opened within 5 minutes. the first HTTP request binds the session to that IP address; requests from a different IP are rejected. sessions expire after 2 minutes of inactivity — the open tab polls now-playing every 10 seconds, which keeps the session alive. when a session expires or the IP does not match, the page says so and asks for a new `/webui` link. sessions live in memory and end when the bot restarts.
 
-**`WEBUI_SECRET_KEY` admin bypass:** the secret key still works as a direct bearer token for admin access without going through Discord. set it to a strong random value and never share it.
+**permission scoping:** each session is limited to what that Discord user can access. a user sees their own playlists, playlists where they are a manager, and public playlists, and can edit only playlists they own or manage (locked playlists: owner only). admin status is taken from the bot's normal admin check when the link is created. admin sessions see and can edit everything.
 
-**networking:**
-
-- default: `127.0.0.1:8765` — local only. set `WEBUI_BIND_HOST=0.0.0.0` for LAN/homelab.
-- for public access: `cloudflared tunnel --url http://127.0.0.1:8765` gives a public https url. set `WEBUI_PUBLIC_URL` to that url so `/webui` produces correct links.
-- for homelab reverse proxy: set `WEBUI_BIND_HOST` to your internal ip, point your ingress at that host:port, and set `WEBUI_PUBLIC_URL` to the externally reachable url. the server passes `proxy_headers=True` so `X-Forwarded-For` is respected for IP locking.
+**`WEBUI_SECRET_KEY` admin bypass:** the secret key also works directly as a bearer token for admin access without going through Discord. keep it private.
 
 **what it does:**
 
-- browse playlists you can access in a sidebar (scoped to your ownership/manager permissions).
-- open any editable playlist, reorder tracks by dragging, remove tracks, add tracks by youtube url.
+- now-playing bar with skip, pause/resume and favorite (⭐) buttons.
+- live queue view, and adding a youtube video url to the end of the queue.
+- browse playlists you can access; create new playlists; open a playlist to reorder tracks by dragging, remove tracks, add tracks by youtube url, and manage managers (owners).
 - read-only view for playlists you can see but not edit.
-- read-only live queue view with manual refresh.
-- now-playing in the top bar, polled every 10 seconds.
-- session expiry and IP mismatch surface clear messages in the ui, not generic errors.
+- favorites: list, remove, and copy favorites into a playlist.
+- spotify search: match a spotify playlist to youtube and add the results to a playlist (needs the spotify module).
+- admin pages: bot status, recent logs, runtime config, audit log, users, all playlists, and a cache cleanup button.
+- quote guesser game when `QUOTE_GUESSER_ENABLED=true` (see [quotes](#quotes)).
 
-**what it does not do** (by design): create, delete, or rename playlists; edit favorites; reorder the live queue.
+**what it does not do:** delete or rename playlists, or reorder the live queue. use the discord commands for those.
+
+note: web ui skip and pause act immediately for any signed-in user. they do not go through voice votes, the same-voice-channel rule, or restriction groups.
+
+**networking:**
+
+- default: `127.0.0.1:8765`, reachable through the quick tunnel.
+- your own domain: set `WEBUI_CLOUDFLARED_AUTO=false` and `WEBUI_PUBLIC_URL=https://your.domain`, and point a reverse proxy or named tunnel at `127.0.0.1:8765`. when a quick tunnel is running its url takes priority over `WEBUI_PUBLIC_URL`.
+- the server trusts `X-Forwarded-For` (uvicorn proxy headers) so ip binding works behind a proxy. for that reason keep it on loopback behind a proxy rather than binding it to a public address. see [SECURITY-HARDENING.md](SECURITY-HARDENING.md#web-ui).
 
 ## live tv / stream
 
-activate by setting `TV_ENABLED=true` in `.env`. admin-only commands.
+activate by setting `TV_ENABLED=true` in `.env`. admin-only commands: `/tv start`, `/tv stop`, `/tv update`.
 
-streams live audio into a discord voice channel. supports four stream types detected automatically from the url:
+streams live audio into a discord voice channel. the stream type is detected from the url:
 
-- **tvkaista HLS** (`tvkaista` in the url) — injects the full browser-fingerprint header set required by tvkaista.org. reconnect flags included.
-- **generic HLS** (`.m3u8` url) — reconnect flags, no custom headers.
+- **YouTube livestreams** (`youtube.com`, `youtu.be`, `m.youtube.com`, `music.youtube.com`) — the bot resolves the real stream url via yt-dlp before playback. the original YouTube url is kept so it can be re-resolved on reconnect (YouTube stream urls expire).
 - **RTMP** (`rtmp://` url) — handed directly to FFmpeg. no reconnect flags (not valid for RTMP).
-- **YouTube livestreams** (`youtube.com`, `youtu.be`) — the bot resolves the real stream url via yt-dlp before playback. the original YouTube url is stored internally so it can be re-resolved on reconnect (YouTube stream urls expire).
-- **generic HTTP** audio/video streams — reconnect flags, no custom headers.
+- **generic HLS** (`.m3u8` url) — FFmpeg reconnect flags, no custom headers.
+- **generic HTTP** audio/video streams — FFmpeg reconnect flags, no custom headers.
+- **tvkaista.org HLS** (`tvkaista` in the url) — a built-in preset that adds the browser-style request headers that provider requires, plus reconnect flags.
 
-**url refresh:** for tvkaista, when the auth token (`&o=` param) expires, use `/tv update <url>` to swap in a fresh url without stopping or disconnecting. the bot swaps the stream live. for YouTube livestreams the bot re-extracts on each reconnect automatically.
+music and the tv stream share the voice connection: `/tv start` refuses while music is playing.
 
-**watchdog:** if the stream drops, the bot reconnects automatically up to `TV_MAX_RESTARTS` times within `TV_RESTART_WINDOW_SECONDS` seconds. configure both in `.env`.
+**url refresh:** some stream urls contain an access token that expires. use `/tv update <url>` to swap in a fresh url; if the stream is live it restarts immediately with the new url, without leaving voice. for YouTube livestreams the bot re-extracts on each reconnect automatically.
 
-**optional chrome extension:** set `TV_WEBHOOK_SECRET` and `TV_WEBHOOK_PORT` in `.env` to start a tiny webhook server. the chrome extension can POST fresh stream urls to it directly, so you never need to type `/tv update` manually. the server listens on `127.0.0.1` only by default (override with `TV_WEBHOOK_BIND` if you really need remote access, and put it behind tls/a firewall). clients should POST `{"url": "..."}` to `http://127.0.0.1:8766/tv/update` with an `Authorization: Bearer <TV_WEBHOOK_SECRET>` header; the old `"secret"` field in the json body still works but is deprecated.
+**watchdog:** if the stream drops, the bot reconnects automatically up to `TV_MAX_RESTARTS` times within `TV_RESTART_WINDOW_SECONDS` seconds, then posts a message and stops. configure both in `.env`.
+
+**optional url-refresh webhook:** set `TV_WEBHOOK_SECRET` in `.env` to start a small HTTP server (port `TV_WEBHOOK_PORT`, default 8766). a browser extension or script on the same machine can POST fresh stream urls to it, so nobody has to run `/tv update` by hand. the server listens on `127.0.0.1` only by default; override with `TV_WEBHOOK_BIND` only if you need remote access and have put it behind tls or a firewall. clients POST `{"url": "..."}` to `http://127.0.0.1:8766/tv/update` with an `Authorization: Bearer <TV_WEBHOOK_SECRET>` header; the old `"secret"` field in the json body still works but is deprecated. urls must be `https://` or `rtmp://`, bodies are capped at 8 KB, and requests with a non-loopback `Host` header are rejected while bound to loopback. full details: [CONFIGURATION.md](CONFIGURATION.md#tv-webhook-request-format).
 
 ## quotes
 
-the bot can watch a configured quotes channel, back up its messages to `quotes.txt`, and return a random saved quote. quote persistence is isolated in `quotes.py`.
+the bot can watch a configured quotes channel (`QUOTES_ID`), back up its messages to `quotes.txt`, and return a random saved quote. new messages in that channel are added as they arrive; edits and deletions trigger a full re-backup. `/backup_teekkari_quotes` runs a full backup on demand and `/random_quote` posts a random line. quote persistence is isolated in `quotes.py`. `quotes.txt` is written to the bot's working directory.
+
+**quote guesser:** with `QUOTE_GUESSER_ENABLED=true` (and the web ui enabled), the web ui shows a daily game. everyone gets the same attributed quote each day (lines in `quotes.txt` ending in ` - Author`) and four possible authors. there are three tries worth 9, 6 and 3 points, and a leaderboard. scores and history are stored in `quote_guesser_data.json`. admins also get an unlimited practice mode (the `∞` button) that does not affect scores.
 
 ## diagnostics and deployment
 
-startup diagnostics check dependency versions, voice-stack requirements, write access, ffmpeg availability, youtube javascript runtime availability, disk space, and quote file access. deployment examples include a shell launcher and a systemd unit that append logs to `output.log`.
+startup diagnostics check dependency versions, voice-stack requirements, write access, ffmpeg availability, youtube javascript runtime availability, disk space, and quote file access. deployment examples include a shell launcher and a systemd unit that append logs to `output.log`. see [INSTALL.md](INSTALL.md) and [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 if startup reports `No deno or node executable found in PATH`, the bot can still start, but youtube extraction may miss formats. install Deno or Node on the host and make sure the same executable is visible to the process that launches `main.py`. for systemd deployments, that usually means adding the Deno or Node bin directory to the unit's `Environment=PATH=...` line before restarting the service.

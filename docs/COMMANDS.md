@@ -82,6 +82,7 @@ Favorites are special per-user playlists under `playlists/favorites-<user-id>/me
 | `/playlist addmod <playlist> <user>` | add a manager to a playlist you own. |
 | `/playlist remove <playlist> [flags]` | remove a whole playlist after confirmation. it can be rescued for 600 seconds. admins can use `-now`; `-now -force` skips confirmation. |
 | `/playlist delete <playlist> [flags]` | alias for `/playlist remove`. |
+| `/playlist rescue [playlist]` | without a name, list your removed playlists that are still inside the 600-second grace window. with a name, restore that playlist. owner or admin only. |
 | `/playlist rename <playlist> <new_name> [flags]` | rename a playlist you own or manage. admins can rename any playlist after confirmation unless `-force` is supplied. |
 | `/playlist removesong <playlist> <position> [flags]` | remove a song from a playlist you can edit. admins editing someone else's playlist are asked to confirm unless `-force` is supplied. |
 | `/playlist move <playlist> <from> <to> [flags]` | reorder songs inside a playlist you can edit. admins editing someone else's playlist are asked to confirm unless `-force` is supplied. |
@@ -107,7 +108,8 @@ Users in `noplaylistcreate` cannot use playlist creation/import commands.
 | `/volume_force <1-100> [save_default]` | intentionally bypass the 50 percent safety cap for the current session; `save_default:true` stores a forced default for the current voice channel. admin only. |
 | `/autoleave <enabled> [delay_seconds]` | when enabled, save the current song and queue and leave if the bot is alone in voice for the configured delay. admin only. |
 | `/setdeletetime <seconds>` | set how long downloaded song files wait after playback before delayed cleanup deletes them. admin only. |
-| `/reboot` | save the queue, ask for confirmation, disconnect, and exit the bot process. admin only. |
+| `/reboot` | save the queue, ask for confirmation, disconnect, and exit the bot process with a non-zero status so a supervisor such as systemd (`Restart=on-failure`) starts it again. without a supervisor the bot just stops. admin only. |
+| `/adminjoin [channel_name] [user]` | connect or move the bot to a voice channel by exact or unique partial name, to the voice channel a selected user is in, or to your own voice channel. playback continues after a move. hidden from `/help`. admin only. |
 | `/status [view]` | show runtime diagnostics, detailed playback status, the full suggestion session, or the last five commands. admin only except `/status play` when public access is enabled. |
 | `/config show` | show a reaction-toggleable runtime config panel for download mode, Discord download logs, DEBUG logging, admin operation trail, queue links, auto-leave, favorites autocache, playlist cache policy, playspeed allow-all, `/nowplaying` cooldown, public `/status play`, and voice votes. admin only. |
 | `/userstats <user>` | show one user's restriction groups, favorites summary, playlist ownership/management, queued/session requests, recent commands, and recent music requests. admin only. |
@@ -144,37 +146,40 @@ the bot's Discord presence is also playback-aware: idle shows `/play (yt-link)`,
 
 ## web ui
 
-requires `WEBUI_ENABLED=true`, `WEBUI_SECRET_KEY=<key>`, and `WEBUI_PUBLIC_URL=<url>` in `.env`.
+enabled by default (`WEBUI_ENABLED=true`). the secret key and the public link are set up automatically: by default a cloudflare quick tunnel provides the url, or set `WEBUI_PUBLIC_URL` with `WEBUI_CLOUDFLARED_AUTO=false` to use your own. see [CONFIGURATION.md](CONFIGURATION.md#web-ui).
 
 | command | purpose |
 | --- | --- |
-| `/webui` | get a private, ephemeral link to the playlist and queue editor. the link is visible only to you in Discord. it expires after 2 minutes of inactivity. use `/webui` again to get a fresh link at any time. |
+| `/webui` | get a private, ephemeral link to the web ui. the link is visible only to you in Discord, must be opened within 5 minutes, is tied to the first IP that uses it, and expires after 2 minutes of inactivity. use `/webui` again to get a fresh link at any time. if the tunnel is still starting, the bot asks you to try again in a few seconds. |
 
 ## tv
 
-requires `TV_ENABLED=true` in `.env`. admin-only.
+requires `TV_ENABLED=true` in `.env`. admin-only. the commands are only registered when the module is enabled.
 
 | command | purpose |
 | --- | --- |
-| `/tv start [url]` | start a live stream in your voice channel. supports HLS (`.m3u8`), generic HTTP audio/video streams, RTMP, and YouTube livestreams. defaults to `TV_STREAM_URL` in `.env` if no url is given. |
+| `/tv start [url]` | start a live stream in your voice channel. supports HLS (`.m3u8`), generic HTTP audio/video streams, RTMP, and YouTube livestreams. defaults to `TV_STREAM_URL` in `.env` if no url is given. refuses to start while music is playing; use `/stop` first. |
 | `/tv stop` | stop the live stream and disconnect from voice. |
-| `/tv update <url>` | swap in a new stream URL while the stream is live — no reconnect needed. useful for refreshing an expired tvkaista auth token. |
+| `/tv update <url>` | swap in a new stream URL. if a stream is live it restarts with the new URL right away; otherwise the URL is saved for the next `/tv start`. useful when a stream URL carries an access token that expires. |
+
+with `TV_WEBHOOK_SECRET` set, the same URL swap can be done over HTTP from the bot host: `POST http://127.0.0.1:8766/tv/update` with `Authorization: Bearer <secret>` and `{"url": "..."}`. see [CONFIGURATION.md](CONFIGURATION.md#tv-webhook-request-format).
 
 ## spotify
 
-requires `SPOTIFY_ENABLED=true` in `.env` and the optional spotify dependencies installed. users in `noplaylistcreate` cannot use these commands.
+enabled by default (`SPOTIFY_ENABLED=true`). no spotify api keys are needed; missing python packages are installed automatically at startup. users in `noplaylistcreate` cannot use these commands.
 
 | command | purpose |
 | --- | --- |
 | `/spotify import <url> [name] [auto]` | import a spotify playlist into a new bot playlist. `url` is the spotify playlist url, uri, or bare id. `name` overrides the playlist name; if omitted the spotify playlist name is used. `auto:true` skips manual review and imports all tracks with confidence above the auto threshold. the bot posts a summary message with reaction controls to accept, skip uncertain matches, or step through each one manually. |
 | `/spotify status` | show the status of your active spotify import if one is in progress, including how many tracks are pending, accepted, or skipped and how long until it expires. |
 
-spotify imports match tracks to youtube using a confidence score built from title similarity (40%), artist similarity (30%), duration match (20%), and youtube result type (10%). tracks above 0.82 confidence are accepted automatically; tracks between 0.50 and 0.82 go to manual review; tracks below 0.30 are skipped. the import session expires after 10 minutes. during manual review, react `👍` to accept, `👎` to skip, `🔄` to try the next youtube result, or `⏭️` to skip the remaining uncertain tracks and finish.
+spotify imports match tracks to youtube using a confidence score built from title similarity (40%), artist similarity (30%), duration match (20%), and youtube result type (10%). youtube candidates scoring below 0.30 are discarded. a track whose best candidate scores 0.82 or more is accepted automatically; anything between 0.30 and 0.82 goes to manual review (🟡 from 0.50, 🔴 below); a track with no usable candidate is reported as unmatched. the import session expires after 10 minutes. during manual review, react `👍` to accept, `👎` to skip, `🔄` to try the next youtube result, or `⏭️` to skip the remaining uncertain tracks and finish.
 
 ## help
 
 | command | purpose |
 | --- | --- |
+| `/help topic:all` | paged list of every registered slash command and subcommand. |
 | `/help` | show the in-discord command summary. react `📖` to expand or compact it; expanded help is paged with `◀️` and `▶️` so it stays under Discord's message limit. |
 | `/help command:<command>` | show a manpage-style help page for any root command, for example `/help command:nytsoi`, `/help command:play`, or `/help command:purgecache`. |
 | `/help command:playlist <subcommand>` | show playlist subcommand help without setting a topic, for example `/help command:playlist new`. |
