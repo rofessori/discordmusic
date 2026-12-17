@@ -19,9 +19,6 @@
 #this neither
 queue_backup.json
 
-#for dev purposes
-AGENTS.md
-
 #media
 *.webm
 *.mp4
