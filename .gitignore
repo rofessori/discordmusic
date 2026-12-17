@@ -46,7 +46,7 @@ venv
 /webui/frontend/dist/
 /webui/frontend/.env.local
 
-# Local-only browser extension (personal setup, not part of the project)
+# Local tooling, not part of the project
 /chrome-extension/
 
 # Auto-managed runtime files
