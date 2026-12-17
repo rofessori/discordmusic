@@ -218,7 +218,7 @@ streams live audio into a discord voice channel. supports four stream types dete
 
 **watchdog:** if the stream drops, the bot reconnects automatically up to `TV_MAX_RESTARTS` times within `TV_RESTART_WINDOW_SECONDS` seconds. configure both in `.env`.
 
-**optional chrome extension:** set `TV_WEBHOOK_SECRET` and `TV_WEBHOOK_PORT` in `.env` to start a tiny webhook server. the chrome extension can POST fresh stream urls to it directly, so you never need to type `/tv update` manually.
+**optional chrome extension:** set `TV_WEBHOOK_SECRET` and `TV_WEBHOOK_PORT` in `.env` to start a tiny webhook server. the chrome extension can POST fresh stream urls to it directly, so you never need to type `/tv update` manually. the server listens on `127.0.0.1` only by default (override with `TV_WEBHOOK_BIND` if you really need remote access, and put it behind tls/a firewall). clients should POST `{"url": "..."}` to `http://127.0.0.1:8766/tv/update` with an `Authorization: Bearer <TV_WEBHOOK_SECRET>` header; the old `"secret"` field in the json body still works but is deprecated.
 
 ## quotes
 

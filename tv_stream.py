@@ -134,20 +134,80 @@ def build_ffmpeg_before_options(resolved_url: str) -> str:
     return reconnect
 
 
-async def start_webhook_server(on_url_received, secret: str, port: int):
+_LOOPBACK_BINDS = frozenset({"127.0.0.1", "::1", "localhost"})
+_LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "::1", "localhost"})
+WEBHOOK_MAX_BODY_BYTES = 8 * 1024
+
+
+def _host_header_is_loopback(host_header: str) -> bool:
+    """Return True if an HTTP Host header names a loopback address."""
+    host = (host_header or "").strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):
+        # Bracketed IPv6 literal, optionally followed by :port
+        end = host.find("]")
+        if end == -1:
+            return False
+        host = host[1:end]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    return host in _LOOPBACK_HOSTNAMES
+
+
+async def start_webhook_server(on_url_received, secret: str, port: int, bind: str = "127.0.0.1"):
     """Start a tiny HTTP endpoint the Chrome extension can POST fresh URLs to.
 
-    Expects JSON body: {"url": "<stream url>", "secret": "<TV_WEBHOOK_SECRET>"}
+    Authentication: send ``Authorization: Bearer <TV_WEBHOOK_SECRET>``.
+    For backward compatibility a ``"secret"`` field in the JSON body is still
+    accepted when the header is absent; this fallback will be removed later.
+
+    Expects JSON body: {"url": "<stream url>"}
+
+    The server binds to loopback (127.0.0.1) by default. Set ``bind`` (from
+    TV_WEBHOOK_BIND) to another address only if you need remote access and
+    have put the endpoint behind TLS or a firewall. While bound to loopback,
+    requests whose Host header is not a loopback name are rejected to block
+    DNS-rebinding attacks from web pages.
+
     Returns the aiohttp AppRunner so the caller can shut it down if needed.
     """
+    import hmac
+
     from aiohttp import web
 
+    if not secret:
+        raise ValueError("start_webhook_server requires a non-empty secret")
+    bind = (bind or "127.0.0.1").strip()
+    loopback_only = bind.lower() in _LOOPBACK_BINDS
+    expected = secret.encode("utf-8")
+
+    def _secret_matches(candidate) -> bool:
+        if not isinstance(candidate, str) or not candidate:
+            return False
+        return hmac.compare_digest(candidate.encode("utf-8"), expected)
+
+    @web.middleware
+    async def host_guard(request, handler):
+        if loopback_only and not _host_header_is_loopback(request.headers.get("Host", "")):
+            return web.Response(status=403, text="forbidden host")
+        return await handler(request)
+
     async def handle_update(request):
+        auth = request.headers.get("Authorization", "")
+        header_secret = None
+        if auth[:7].lower() == "bearer ":
+            header_secret = auth[7:].strip()
         try:
             body = await request.json()
+        except web.HTTPRequestEntityTooLarge:
+            return web.Response(status=413, text="body too large")
         except Exception:
             return web.Response(status=400, text="bad json")
-        if body.get("secret") != secret:
+        if not isinstance(body, dict):
+            return web.Response(status=400, text="bad json")
+        candidate = header_secret if header_secret is not None else body.get("secret")
+        if not _secret_matches(candidate):
             return web.Response(status=401, text="unauthorized")
         url = str(body.get("url", ""))
         if not url.startswith("https://") and not url.startswith("rtmp://"):
@@ -158,11 +218,15 @@ async def start_webhook_server(on_url_received, secret: str, port: int):
     async def handle_status(request):
         return web.Response(text="tv-webhook ok")
 
-    app = web.Application()
+    app = web.Application(middlewares=[host_guard], client_max_size=WEBHOOK_MAX_BODY_BYTES)
     app.router.add_post("/tv/update", handle_update)
     app.router.add_get("/tv/status", handle_status)
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", port)
-    await site.start()
+    site = web.TCPSite(runner, bind, port)
+    try:
+        await site.start()
+    except Exception:
+        await runner.cleanup()
+        raise
     return runner

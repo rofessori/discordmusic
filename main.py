@@ -596,6 +596,9 @@ TV_MAX_RESTARTS = env_int("TV_MAX_RESTARTS", 3, 1)
 TV_RESTART_WINDOW_SECONDS = env_int("TV_RESTART_WINDOW_SECONDS", 60, 10)
 TV_WEBHOOK_SECRET = get_env_value("TV_WEBHOOK_SECRET", required=False)
 TV_WEBHOOK_PORT = env_int("TV_WEBHOOK_PORT", 8766, 1024)
+# Loopback by default. Only change this if the webhook must be reachable from
+# another machine and is protected by TLS or a firewall.
+TV_WEBHOOK_BIND = (get_env_value("TV_WEBHOOK_BIND", required=False) or "127.0.0.1").strip()
 
 USER_RESTRICTION_GROUPS = {
     "nodownload",
@@ -7473,7 +7476,7 @@ async def on_ready():
 
         asyncio.create_task(_webui_session_sweeper())
 
-    if _tv_module is not None and TV_WEBHOOK_SECRET:
+    if _tv_module is not None and TV_WEBHOOK_SECRET and getattr(client, "tv_webhook_runner", None) is None:
         async def _on_tv_webhook_url(url: str):
             client.tv_stream_url = url
             logger.info(f"TV stream URL updated via webhook: {url}")
@@ -7490,8 +7493,13 @@ async def on_ready():
                     await _start_tv_stream(notify_ch, url)
                     if notify_ch:
                         await notify_ch.send("TV stream URL refreshed automatically.")
-        await _tv_module.start_webhook_server(_on_tv_webhook_url, TV_WEBHOOK_SECRET, TV_WEBHOOK_PORT)
-        logger.info(f"TV webhook server listening on port {TV_WEBHOOK_PORT}")
+        try:
+            client.tv_webhook_runner = await _tv_module.start_webhook_server(
+                _on_tv_webhook_url, TV_WEBHOOK_SECRET, TV_WEBHOOK_PORT, bind=TV_WEBHOOK_BIND
+            )
+            logger.info(f"TV webhook server listening on {TV_WEBHOOK_BIND}:{TV_WEBHOOK_PORT}")
+        except OSError as e:
+            logger.error(f"TV webhook server failed to start on {TV_WEBHOOK_BIND}:{TV_WEBHOOK_PORT}: {e}")
 
 @client.event
 async def on_voice_state_update(member, before, after):
